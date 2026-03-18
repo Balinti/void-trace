@@ -1,0 +1,889 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>PHASE BREAK — Dual Phase Reflex Game</title>
+  <meta name="description" content="PHASE BREAK — tap to switch phases, dodge dual barrier streams, chain combos up to ×8. Free hyper-casual browser game.">
+  <meta name="keywords" content="hyper casual game, browser game, reflex game, phase game, html5 game, free online game">
+  <meta property="og:title" content="PHASE BREAK">
+  <meta property="og:description" content="One tap. Two phases. Chain combos to ×8 or die. How far can you go?">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="PHASE BREAK — Dual Phase Runner">
+  <meta name="twitter:description" content="One tap. Two phases. Chain combos to ×8 or die.">
+  <meta name="theme-color" content="#0a0014">
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box}
+    html,body{width:100%;height:100%;background:#000;display:flex;justify-content:center;align-items:center;overflow:hidden;font-family:'Segoe UI',sans-serif}
+    #wrap{position:relative;width:100%;max-width:420px;height:100%;max-height:750px}
+    canvas{display:block;width:100%;height:100%;touch-action:none}
+    #toast{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);background:rgba(255,255,255,0.15);color:#fff;padding:8px 16px;border-radius:20px;font-size:13px;pointer-events:none;opacity:0;transition:opacity 0.3s}
+    #toast.show{opacity:1}
+  </style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="toast">Link copied!</div>
+</div>
+<script>
+(function(){
+'use strict';
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const wrap = document.getElementById('wrap');
+const toast = document.getElementById('toast');
+
+// --- DPR scaling ---
+let W, H, DPR;
+function resize(){
+  const r = wrap.getBoundingClientRect();
+  W = r.width; H = r.height;
+  DPR = window.devicePixelRatio || 1;
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+resize();
+window.addEventListener('resize', resize);
+
+// --- State ---
+const S = { start:'start', playing:'playing', gameover:'gameover' };
+let state = S.start;
+let score = 0;
+let best = parseInt(localStorage.getItem('pb_best')||'0');
+let bestCombo = 0;
+let runCombo = 0; // best combo this run
+let nearMisses = 0;
+let challengeTarget = 0;
+
+// Parse challenge param
+const params = new URLSearchParams(location.search);
+if(params.get('challenge')) challengeTarget = parseInt(params.get('challenge'))||0;
+
+// --- Game vars ---
+let phase; // 'WHITE' or 'BLACK'
+let orbX, orbY;
+let orbR = 14;
+let speed;
+let barriers = [];
+let particles = [];
+let gems = [];
+let scorePopups = [];
+let comboPopups = [];
+let shards = [];
+let phaseMeter; // 0-1
+let combo;
+let canBlast;
+let shakeFrames = 0;
+let shakeAmt = 0;
+let chromaFrames = 0;
+let blastFlash = 0;
+let rimGlow = 0;
+let rimColor = '#fff';
+let bgHue = 270;
+let bgHueV = 0.05;
+let gameoverTimer = 0;
+let showRetry = false;
+let deathAnimDone = false;
+let nearText = '';
+let nearTextTimer = 0;
+let spawnTimer = 0;
+let diffPhase = 1;
+let gemWindow = 0.35;
+let activeGemX = -1;
+let activeGemTimer = 0;
+
+// locked barrier color
+const LOCKED_COLOR = '#ff4466';
+const MIRROR_WARNING_COLOR = '#ff8800';
+
+function phaseColor(ph){ return ph==='WHITE' ? '#ffffff' : '#1a0a2e'; }
+function phaseBright(ph){ return ph==='WHITE' ? '#ffffff' : '#6622cc'; }
+function phaseGhost(ph){ return ph==='WHITE' ? 'rgba(255,255,255,0.18)' : 'rgba(102,34,204,0.18)'; }
+function oppColor(ph){ return ph==='WHITE' ? '#6622cc' : '#ffffff'; }
+
+function initGame(){
+  phase = 'WHITE';
+  orbX = W * 0.18;
+  orbY = H * 0.5;
+  speed = 2.8;
+  barriers = [];
+  particles = [];
+  gems = [];
+  scorePopups = [];
+  comboPopups = [];
+  shards = [];
+  phaseMeter = 0;
+  combo = 1;
+  canBlast = false;
+  shakeFrames = 0; shakeAmt = 0;
+  chromaFrames = 0; blastFlash = 0;
+  rimGlow = 0;
+  bgHue = 270; bgHueV = 0.05;
+  gameoverTimer = 0;
+  showRetry = false;
+  deathAnimDone = false;
+  nearText = ''; nearTextTimer = 0;
+  spawnTimer = 0;
+  diffPhase = 1;
+  gemWindow = 0.35;
+  activeGemX = -1; activeGemTimer = 0;
+  score = 0;
+  bestCombo = 0;
+  runCombo = 0;
+  nearMisses = 0;
+  spawnBarrier();
+}
+
+// --- Input ---
+function handleInput(){
+  if(state===S.start){ state=S.playing; initGame(); return; }
+  if(state===S.gameover){
+    if(showRetry){ state=S.playing; initGame(); }
+    return;
+  }
+  if(state===S.playing) doPhaseSwitch();
+}
+
+canvas.addEventListener('pointerdown', e=>{ e.preventDefault(); handleInput(); });
+document.addEventListener('keydown', e=>{
+  if(e.code==='Space'||e.code==='Enter'){ e.preventDefault(); handleInput(); }
+});
+
+// --- Phase Switch ---
+function doPhaseSwitch(){
+  if(phaseMeter>=1){ doBlast(); return; }
+  // chromatic split
+  chromaFrames = 6;
+  // ring burst
+  let c = phaseBright(phase);
+  for(let i=0;i<16;i++){
+    let a = (i/16)*Math.PI*2;
+    particles.push({x:orbX,y:orbY,vx:Math.cos(a)*3.5,vy:Math.sin(a)*3.5,life:1,maxLife:1,r:4,color:c,type:'ring'});
+  }
+  phase = phase==='WHITE'?'BLACK':'WHITE';
+  // spawn gem
+  spawnGem();
+}
+
+function doBlast(){
+  blastFlash = 12;
+  shakeFrames = 12; shakeAmt = 8;
+  // explode all non-locked barriers
+  let cleared = 0;
+  barriers = barriers.filter(b=>{
+    if(b.type==='LOCKED'||b.type==='MIRROR'){
+      // blast clears these too
+    }
+    explodeBarrier(b);
+    cleared++;
+    return false;
+  });
+  score += 50;
+  scorePopups.push({x:orbX,y:orbY-30,text:'+50 BLAST!',life:1.5,maxLife:1.5,scale:1.5,color:'#ffdd00'});
+  phaseMeter = 0;
+  canBlast = false;
+  // combo preserved
+}
+
+function explodeBarrier(b){
+  let bx = b.x + b.w/2, by = b.y + b.h/2;
+  for(let i=0;i<8;i++){
+    let a = Math.random()*Math.PI*2;
+    let spd = 2+Math.random()*4;
+    particles.push({x:bx,y:by,vx:Math.cos(a)*spd,vy:Math.sin(a)*spd,life:1,maxLife:1,r:5,color:b.color||'#fff',type:'debris',rot:Math.random()*Math.PI*2,rotV:(Math.random()-0.5)*0.3,w:b.w*0.3,h:b.h*0.2});
+  }
+}
+
+function spawnGem(){
+  // gem appears just ahead of orb, visible for gemWindow seconds
+  let gx = orbX + 60 + Math.random()*40;
+  let gy = orbY + (Math.random()-0.5)*60;
+  let col = phaseBright(phase);
+  gems.push({x:gx,y:gy,life:gemWindow,maxLife:gemWindow,collected:false,color:col,r:8});
+  activeGemX = gx; activeGemTimer = gemWindow;
+}
+
+// --- Barrier spawn ---
+function getGapSize(score){
+  // minimum gap shrinks as score increases
+  if(score<20) return H*0.28;
+  if(score<50) return H*0.25;
+  if(score<100) return H*0.22;
+  if(score<200) return H*0.2;
+  return H*0.18;
+}
+
+function spawnBarrier(){
+  let bx = W + 20;
+  let bw = 18 + Math.random()*10;
+  let gap = getGapSize(score);
+  let gy = gap/2 + Math.random()*(H - gap);
+
+  // decide type
+  let type = 'NULL';
+  if(score>=20){
+    let r = Math.random();
+    if(score>=100 && r<0.08) type='LOCKED';
+    else if(score>=200 && r<0.05) type='MIRROR';
+    else type = Math.random()<0.5 ? 'NULL' : 'VOID';
+  }
+
+  let col = type==='LOCKED' ? LOCKED_COLOR : type==='MIRROR' ? MIRROR_WARNING_COLOR : (type==='NULL'?'#ffffff':'#6622cc');
+
+  // top piece
+  barriers.push({x:bx,y:0,w:bw,h:gy-gap/2,type,color:col,passed:false,mirror:type==='MIRROR'?true:false});
+  // bottom piece
+  barriers.push({x:bx,y:gy+gap/2,w:bw,h:H-(gy+gap/2),type,color:col,passed:false,mirror:type==='MIRROR'?true:false,_pair:true});
+
+  // mirror warning
+  if(type==='MIRROR'){
+    let bref = barriers[barriers.length-2];
+    bref.warnTimer = 1.5;
+  }
+}
+
+// --- Trail ---
+let trail = [];
+function updateTrail(){
+  trail.unshift({x:orbX,y:orbY});
+  let maxLen = combo>=8 ? 30 : combo>=5 ? 20 : combo>=3 ? 14 : 0;
+  while(trail.length>maxLen) trail.pop();
+}
+
+// --- Update ---
+let lastTime = 0;
+function update(dt){
+  // difficulty
+  if(score>=200){ diffPhase=5; speed=5.5+score*0.003; gemWindow=0.15; bgHueV=0.25; }
+  else if(score>=100){ diffPhase=4; speed=4.8+score*0.005; gemWindow=0.2; bgHueV=0.18; }
+  else if(score>=50){ diffPhase=3; speed=4+score*0.006; gemWindow=0.22; bgHueV=0.12; }
+  else if(score>=20){ diffPhase=2; speed=3.5+score*0.01; gemWindow=0.25; bgHueV=0.08; }
+  else { diffPhase=1; speed=2.8+score*0.015; bgHueV=0.05; }
+
+  bgHue += bgHueV;
+
+  // phase meter
+  phaseMeter = Math.min(1, phaseMeter + dt*0.12);
+  canBlast = phaseMeter>=1;
+
+  // shake
+  if(shakeFrames>0) shakeFrames--;
+  if(chromaFrames>0) chromaFrames--;
+  if(blastFlash>0) blastFlash--;
+  if(rimGlow>0) rimGlow -= dt*5;
+  if(nearTextTimer>0) nearTextTimer -= dt;
+
+  // move barriers
+  let scored = false;
+  for(let i=barriers.length-1;i>=0;i--){
+    let b = barriers[i];
+    b.x -= speed;
+    if(b.warnTimer) b.warnTimer -= dt;
+    // passed?
+    if(!b.passed && b.x+b.w < orbX){
+      b.passed = true;
+      if(!b._pair && !scored){
+        score++;
+        scored = true;
+        // passive score popup
+        scorePopups.push({x:orbX+20,y:orbY-20,text:'+'+combo,life:0.8,maxLife:0.8,scale:0.8,color:'#aaffaa'});
+      }
+    }
+    // off screen
+    if(b.x+b.w < -30){
+      barriers.splice(i,1);
+    }
+  }
+
+  // check collision
+  for(let b of barriers){
+    if(collide(b)){
+      // near-miss check first
+      if(nearMissCheck(b)){
+        rimGlow = 0.2;
+        rimColor = b.color;
+        nearMisses++;
+        nearText = 'NEAR';
+        nearTextTimer = 0.5;
+        score += 2;
+        continue;
+      }
+      if(b.type==='NULL' && phase!=='WHITE') continue; // passable as wireframe
+      if(b.type==='VOID' && phase!=='BLACK') continue;
+      if(b.type==='LOCKED'||b.type==='MIRROR'){
+        // need blast
+        if(canBlast){ doBlast(); continue; }
+      }
+      // check if solid
+      if(isSolid(b)) die(); return;
+    }
+  }
+
+  // spawn
+  spawnTimer += dt;
+  let spawnInterval = Math.max(0.6, 1.4 - score*0.005);
+  if(spawnTimer>=spawnInterval){ spawnTimer=0; spawnBarrier(); }
+
+  // gems
+  for(let i=gems.length-1;i>=0;i--){
+    let g = gems[i];
+    g.life -= dt;
+    if(!g.collected){
+      let dx = orbX-g.x, dy = orbY-g.y;
+      if(dx*dx+dy*dy < (orbR+g.r)*(orbR+g.r)){
+        g.collected = true;
+        collectGem(g);
+      }
+    }
+    if(g.life<=0 || g.collected) gems.splice(i,1);
+  }
+  if(activeGemTimer>0){ activeGemTimer -= dt; if(activeGemTimer<=0) activeGemX=-1; }
+
+  // particles
+  for(let i=particles.length-1;i>=0;i--){
+    let p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.05;
+    p.life -= dt*1.2;
+    if(p.rot!==undefined) p.rot += p.rotV||0;
+    if(p.life<=0) particles.splice(i,1);
+  }
+
+  // popups
+  for(let i=scorePopups.length-1;i>=0;i--){
+    let p = scorePopups[i];
+    p.y -= 40*dt;
+    p.life -= dt;
+    if(p.life<=0) scorePopups.splice(i,1);
+  }
+  for(let i=comboPopups.length-1;i>=0;i--){
+    let p = comboPopups[i];
+    p.y -= 30*dt;
+    p.life -= dt;
+    p.scale = 1 + Math.sin(p.life*8)*0.1;
+    if(p.life<=0) comboPopups.splice(i,1);
+  }
+
+  updateTrail();
+}
+
+function isSolid(b){
+  if(b.type==='NULL') return phase==='WHITE';
+  if(b.type==='VOID') return phase==='BLACK';
+  if(b.type==='LOCKED'||b.type==='MIRROR') return true;
+  return true;
+}
+
+function collide(b){
+  return orbX+orbR > b.x && orbX-orbR < b.x+b.w && orbY+orbR > b.y && orbY-orbR < b.y+b.h;
+}
+
+function nearMissCheck(b){
+  let clearance = Math.min(
+    Math.abs(orbX - b.x) + orbR,
+    Math.abs(orbX - (b.x+b.w)) + orbR,
+    Math.abs(orbY - b.y) + orbR,
+    Math.abs(orbY - (b.y+b.h)) + orbR
+  );
+  return clearance < 4 && !collide(b);
+}
+
+function collectGem(g){
+  // radial shockwave
+  for(let i=0;i<20;i++){
+    let a = (i/20)*Math.PI*2;
+    particles.push({x:g.x,y:g.y,vx:Math.cos(a)*4,vy:Math.sin(a)*4,life:0.8,maxLife:0.8,r:3,color:g.color,type:'ring'});
+  }
+  let prevCombo = combo;
+  let combos = [1,2,3,5,8];
+  let idx = combos.indexOf(combo);
+  if(idx<combos.length-1) combo = combos[idx+1];
+  bestCombo = Math.max(bestCombo,combo);
+  runCombo = bestCombo;
+
+  let bonus = combo*10;
+  score += bonus;
+  scorePopups.push({x:g.x,y:g.y-20,text:'+'+bonus,life:1.2,maxLife:1.2,scale:1.2,color:g.color});
+  if(combo!==prevCombo){
+    comboPopups.push({x:W/2,y:H*0.35,text:'×'+combo,life:1.0,maxLife:1.0,scale:1.5});
+  }
+}
+
+function die(){
+  state = S.gameover;
+  if(score > best){ best = score; localStorage.setItem('pb_best', best); }
+  shakeFrames = 20; shakeAmt = 10;
+  // shard burst
+  for(let i=0;i<24;i++){
+    let a = (i/24)*Math.PI*2;
+    let spd = 2+Math.random()*5;
+    shards.push({x:orbX,y:orbY,vx:Math.cos(a)*spd,vy:Math.sin(a)*spd,life:1.5,maxLife:1.5,r:orbR*(0.2+Math.random()*0.5),color:phaseBright(phase)});
+  }
+  gameoverTimer = 0;
+  showRetry = false;
+}
+
+// --- Draw ---
+function draw(){
+  ctx.save();
+  // screen shake
+  if(shakeFrames>0){
+    let s = (shakeFrames/20)*shakeAmt;
+    ctx.translate((Math.random()-0.5)*s,(Math.random()-0.5)*s);
+  }
+
+  // background
+  let bgL = phase==='WHITE' ? 8 : 4;
+  ctx.fillStyle = `hsl(${bgHue%360},40%,${bgL}%)`;
+  ctx.fillRect(0,0,W,H);
+
+  // blast flash overlay
+  if(blastFlash>0){
+    ctx.globalAlpha = blastFlash/12;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0,0,W,H);
+    ctx.globalAlpha = 1;
+  }
+
+  // challenge ghost line
+  if(challengeTarget>0 && score<challengeTarget){
+    ctx.save();
+    ctx.globalAlpha = 0.3;
+    ctx.strokeStyle = '#ffdd00';
+    ctx.setLineDash([6,6]);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, H*0.5);
+    ctx.lineTo(W, H*0.5);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#ffdd00';
+    ctx.font = '11px sans-serif';
+    ctx.fillText('BEAT '+challengeTarget, W-80, H*0.5-6);
+    ctx.restore();
+  }
+
+  // rim glow
+  if(rimGlow>0){
+    ctx.save();
+    ctx.globalAlpha = rimGlow;
+    let grd = ctx.createLinearGradient(0,0,W,0);
+    grd.addColorStop(0, rimColor);
+    grd.addColorStop(1, 'transparent');
+    ctx.fillStyle = grd;
+    ctx.fillRect(0,0,12,H);
+    let grd2 = ctx.createLinearGradient(W,0,W-12,0);
+    grd2.addColorStop(0, rimColor);
+    grd2.addColorStop(1, 'transparent');
+    ctx.fillStyle = grd2;
+    ctx.fillRect(W-12,0,12,H);
+    ctx.restore();
+  }
+
+  // barriers
+  for(let b of barriers){
+    let solid = isSolid(b);
+    ctx.save();
+    if(b.warnTimer && b.warnTimer>0){
+      ctx.globalAlpha = 0.5 + 0.5*Math.abs(Math.sin(b.warnTimer*8));
+    }
+    if(solid){
+      ctx.fillStyle = b.color;
+      ctx.fillRect(b.x,b.y,b.w,b.h);
+      // glow
+      ctx.shadowColor = b.color;
+      ctx.shadowBlur = 10;
+      ctx.fillRect(b.x,b.y,b.w,b.h);
+      ctx.shadowBlur = 0;
+    } else {
+      // wireframe
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = 1.5;
+      ctx.globalAlpha = 0.35;
+      ctx.strokeRect(b.x+1,b.y+1,b.w-2,b.h-2);
+    }
+    ctx.restore();
+  }
+
+  // gems
+  for(let g of gems){
+    let alpha = g.life/g.maxLife;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = g.color;
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = g.color;
+    ctx.beginPath();
+    ctx.arc(g.x,g.y,g.r*(0.7+0.3*alpha),0,Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // trail
+  for(let i=0;i<trail.length;i++){
+    let t = trail[i];
+    let alpha = (1-i/trail.length)*0.5;
+    let hue = (bgHue + i*5)%360;
+    ctx.beginPath();
+    ctx.arc(t.x,t.y,orbR*(1-i/trail.length)*0.7,0,Math.PI*2);
+    ctx.fillStyle = `hsla(${hue},100%,70%,${alpha})`;
+    ctx.fill();
+  }
+
+  // orb
+  if(state!==S.gameover || shards.length===0){
+    let orbCol = phaseBright(phase);
+    ctx.save();
+    // halo at ×8
+    if(combo>=8){
+      ctx.globalAlpha = 0.3 + 0.1*Math.sin(Date.now()*0.01);
+      ctx.beginPath();
+      ctx.arc(orbX,orbY,orbR*2.5,0,Math.PI*2);
+      ctx.strokeStyle = orbCol;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    ctx.shadowColor = orbCol;
+    ctx.shadowBlur = combo>=8 ? 30 : combo>=5 ? 20 : 12;
+    ctx.fillStyle = orbCol;
+    ctx.beginPath();
+    ctx.arc(orbX,orbY,orbR,0,Math.PI*2);
+    ctx.fill();
+    // chromatic split
+    if(chromaFrames>0){
+      let off = 6*(chromaFrames/6);
+      ctx.globalAlpha = 0.5;
+      ctx.fillStyle = '#ff0044';
+      ctx.beginPath(); ctx.arc(orbX-off,orbY,orbR,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#0044ff';
+      ctx.beginPath(); ctx.arc(orbX+off,orbY,orbR,0,Math.PI*2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // shards
+  for(let s of shards){
+    ctx.save();
+    ctx.globalAlpha = s.life/s.maxLife;
+    ctx.fillStyle = s.color;
+    ctx.beginPath();
+    ctx.arc(s.x,s.y,s.r,0,Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+    s.x += s.vx; s.y += s.vy; s.vy += 0.12; s.life -= 0.025;
+  }
+
+  // particles
+  for(let p of particles){
+    ctx.save();
+    ctx.globalAlpha = p.life/p.maxLife;
+    if(p.type==='debris'&&p.w){
+      ctx.translate(p.x,p.y);
+      ctx.rotate(p.rot||0);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w/2,-p.h/2,p.w,p.h);
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // score popups
+  for(let p of scorePopups){
+    ctx.save();
+    ctx.globalAlpha = p.life/p.maxLife;
+    ctx.fillStyle = p.color;
+    ctx.font = `bold ${Math.round(14*p.scale)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText(p.text, p.x, p.y);
+    ctx.restore();
+  }
+
+  // combo slam
+  for(let p of comboPopups){
+    ctx.save();
+    ctx.globalAlpha = p.life/p.maxLife;
+    ctx.fillStyle = '#ffdd00';
+    ctx.shadowColor = '#ffdd00';
+    ctx.shadowBlur = 20;
+    ctx.font = `bold ${Math.round(38*p.scale)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText(p.text, W/2, p.y);
+    ctx.restore();
+  }
+
+  // HUD
+  drawHUD();
+
+  // near miss text
+  if(nearTextTimer>0){
+    ctx.save();
+    ctx.globalAlpha = nearTextTimer/0.5;
+    ctx.fillStyle = '#ffaaaa';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText('NEAR', W-12, H*0.5);
+    ctx.restore();
+  }
+
+  ctx.restore(); // end shake
+}
+
+function drawHUD(){
+  // score
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 28px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(score, W/2, 46);
+
+  // best
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.font = '13px sans-serif';
+  ctx.fillText('BEST '+best, W/2, 64);
+
+  // phase indicator
+  let pcol = phaseBright(phase);
+  ctx.save();
+  ctx.fillStyle = pcol;
+  ctx.shadowColor = pcol;
+  ctx.shadowBlur = 8;
+  ctx.font = 'bold 11px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(phase+' PHASE', 12, 22);
+  ctx.restore();
+
+  // combo
+  if(combo>1){
+    ctx.save();
+    ctx.fillStyle = '#ffdd00';
+    ctx.shadowColor = '#ffdd00';
+    ctx.shadowBlur = combo>=8?20:8;
+    ctx.font = `bold ${14+(combo*1.5)}px sans-serif`;
+    ctx.textAlign = 'right';
+    ctx.fillText('×'+combo, W-12, 22);
+    ctx.restore();
+  }
+
+  // phase meter bar
+  let mw = 80, mh = 6;
+  let mx = W/2-mw/2;
+  let my = H-24;
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.beginPath();
+  ctx.roundRect(mx,my,mw,mh,3);
+  ctx.fill();
+  let fillColor = phaseMeter>=1 ? '#ffdd00' : '#8844ff';
+  if(phaseMeter>=1){
+    ctx.save();
+    ctx.shadowColor = '#ffdd00';
+    ctx.shadowBlur = 12 + 4*Math.sin(Date.now()*0.01);
+  }
+  ctx.fillStyle = fillColor;
+  ctx.beginPath();
+  ctx.roundRect(mx,my,mw*phaseMeter,mh,3);
+  ctx.fill();
+  if(phaseMeter>=1) ctx.restore();
+
+  // meter label
+  ctx.fillStyle = phaseMeter>=1 ? '#ffdd00' : 'rgba(255,255,255,0.4)';
+  ctx.font = phaseMeter>=1 ? 'bold 10px sans-serif' : '10px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(phaseMeter>=1 ? '★ BLAST READY' : 'PHASE METER', W/2, my-4);
+}
+
+function drawStart(){
+  // bg
+  ctx.fillStyle = `hsl(${bgHue%360},40%,5%)`;
+  ctx.fillRect(0,0,W,H);
+  bgHue += 0.03;
+
+  ctx.textAlign = 'center';
+
+  // title
+  ctx.save();
+  ctx.fillStyle = '#ffffff';
+  ctx.shadowColor = '#8844ff';
+  ctx.shadowBlur = 30;
+  ctx.font = 'bold 44px sans-serif';
+  ctx.fillText('PHASE', W/2, H*0.38);
+  ctx.fillStyle = '#8844ff';
+  ctx.shadowColor = '#ffffff';
+  ctx.shadowBlur = 20;
+  ctx.fillText('BREAK', W/2, H*0.38+50);
+  ctx.restore();
+
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.font = '14px sans-serif';
+  ctx.fillText('Tap to switch phases · Dodge matching barriers', W/2, H*0.38+90);
+  ctx.fillText('Chain PHASE GEMs for ×8 combo', W/2, H*0.38+112);
+
+  if(challengeTarget>0){
+    ctx.fillStyle = '#ffdd00';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText('CHALLENGE: BEAT '+challengeTarget, W/2, H*0.38+140);
+  }
+
+  // tap prompt
+  let blink = Math.sin(Date.now()*0.004)>0;
+  if(blink){
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.fillText('TAP TO START', W/2, H*0.75);
+  }
+
+  if(best>0){
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.font = '13px sans-serif';
+    ctx.fillText('BEST: '+best, W/2, H*0.82);
+  }
+}
+
+function drawGameover(){
+  gameoverTimer += 1/60;
+
+  // bg
+  ctx.fillStyle = `hsl(${bgHue%360},40%,4%)`;
+  ctx.fillRect(0,0,W,H);
+
+  ctx.textAlign = 'center';
+
+  if(gameoverTimer<0.8) return; // shard burst
+
+  let t = (gameoverTimer-0.8)/1.0;
+  if(t>1) t=1;
+
+  ctx.save();
+  ctx.globalAlpha = t;
+
+  // title
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.font = '14px sans-serif';
+  ctx.fillText('PHASE BREAK', W/2, H*0.3);
+
+  // score
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 58px sans-serif';
+  ctx.fillText(score, W/2, H*0.3+56);
+
+  // delta
+  let delta = score - best;
+  if(delta!==0){
+    ctx.fillStyle = delta>0 ? '#44ff88' : 'rgba(255,255,255,0.4)';
+    ctx.font = '14px sans-serif';
+    ctx.fillText((delta>0?'+':'')+delta+' from best', W/2, H*0.3+82);
+  }
+
+  // best
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.font = '15px sans-serif';
+  ctx.fillText('BEST  '+best, W/2, H*0.3+106);
+
+  // stats
+  ctx.fillStyle = 'rgba(255,255,200,0.6)';
+  ctx.font = '13px sans-serif';
+  if(runCombo>1) ctx.fillText('★ PHASE GEM  ×'+runCombo, W/2, H*0.3+134);
+  if(nearMisses>0) ctx.fillText('NEAR MISS ×'+nearMisses, W/2, H*0.3+154);
+
+  ctx.restore();
+
+  // retry button (appears at 1.8s)
+  if(gameoverTimer>=1.8){
+    if(!showRetry) showRetry=true;
+    let alpha = Math.min(1,(gameoverTimer-1.8)/0.3);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    let bx=W/2-100, by=H*0.72, bw=200, bh=44;
+    ctx.fillStyle = '#ffffff';
+    ctx.shadowColor = '#ffffff';
+    ctx.shadowBlur = 15;
+    ctx.beginPath(); ctx.roundRect(bx,by,bw,bh,22); ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#0a0014';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('TAP TO RETRY', W/2, by+28);
+
+    // share button
+    let sx=W/2-80, sy=by+58, sw=160, sh=36;
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.roundRect(sx,sy,sw,sh,18); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '14px sans-serif';
+    ctx.fillText('SHARE SCORE', W/2, sy+23);
+    ctx.restore();
+
+    // store share btn bounds for click
+    window._shareBtn = {x:W/2-80,y:H*0.72+58,w:160,h:36};
+  }
+}
+
+// Share tap detection
+canvas.addEventListener('pointerdown', e=>{
+  if(state===S.gameover && showRetry && window._shareBtn){
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = W / rect.width;
+    const scaleY = H / rect.height;
+    const cx = (e.clientX - rect.left)*scaleX;
+    const cy = (e.clientY - rect.top)*scaleY;
+    const b = window._shareBtn;
+    if(cx>=b.x && cx<=b.x+b.w && cy>=b.y && cy<=b.y+b.h){
+      doShare();
+      e.stopImmediatePropagation();
+    }
+  }
+},{capture:true});
+
+function doShare(){
+  const url = `${location.origin}${location.pathname}?challenge=${score}`;
+  const text = `I scored ${score} in PHASE BREAK — can you beat it? 💥`;
+  if(navigator.share){
+    navigator.share({title:'PHASE BREAK',text,url}).catch(()=>{});
+  } else {
+    navigator.clipboard.writeText(url).then(()=>{
+      toast.classList.add('show');
+      setTimeout(()=>toast.classList.remove('show'),2000);
+    }).catch(()=>{});
+  }
+}
+
+// --- Main loop ---
+function loop(ts){
+  let dt = Math.min((ts-lastTime)/1000, 0.05);
+  lastTime = ts;
+
+  if(state===S.start){
+    drawStart();
+  } else if(state===S.playing){
+    update(dt);
+    draw();
+  } else if(state===S.gameover){
+    // update particles/shards still
+    for(let i=particles.length-1;i>=0;i--){
+      let p=particles[i];
+      p.x+=p.vx; p.y+=p.vy; p.vy+=0.05; p.life-=dt*1.2;
+      if(p.rot!==undefined) p.rot+=p.rotV||0;
+      if(p.life<=0) particles.splice(i,1);
+    }
+    draw();
+    drawGameover();
+  }
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(ts=>{ lastTime=ts; requestAnimationFrame(loop); });
+
+})();
+</script>
+</body>
+</html>
